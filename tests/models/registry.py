@@ -1518,6 +1518,12 @@ _MULTIMODAL_EXAMPLE_MODELS = {
     "HybridAsrForConditionalGeneration": _HfExamplesInfo(
         "AI71ai/Sirocco-ASR-v1",
     ),
+    "NemotronASRForRNNT": _HfExamplesInfo(
+        "nvidia/nemotron-3.5-asr-streaming-0.6b",
+        enforce_eager=True,
+        is_available_online=False,
+        max_model_len=256,
+    ),
     "NemotronParseForConditionalGeneration": _HfExamplesInfo(
         "nvidia/NVIDIA-Nemotron-Parse-v1.2",
         extras={"2.0": "nvidia/NVIDIA-Nemotron-Parse-2.0"},

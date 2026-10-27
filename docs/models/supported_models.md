@@ -890,6 +890,7 @@ Speech2Text models trained specifically for Automatic Speech Recognition.
 | `MingV3ASRForConditionalGeneration` | Ming-3.0-ASR | `inclusionAI/Ming-3.0-asr-tiny` | | |
 | `MossTranscribeDiarizeForConditionalGeneration` | MOSS-Transcribe-Diarize | `OpenMOSS-Team/MOSS-Transcribe-Diarize` | | ✅︎ |
 | `Nemotron3_5TranscribeForConditionalGeneration` | Nemotron-3.5-Transcribe | `nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B`, `nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-FP8`, `nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-NVFP4` | | ✅︎ |
+| `NemotronASRForRNNT` | NVIDIA Nemotron ASR Streaming | `nvidia/nemotron-3.5-asr-streaming-0.6b` | | |
 | `Qwen3ASRForConditionalGeneration` | Qwen3-ASR | `Qwen/Qwen3-ASR-1.7B`, etc. | ✅︎ | ✅︎ |
 | `Qwen3OmniMoeThinkerForConditionalGeneration` | Qwen3-Omni | `Qwen/Qwen3-Omni-30B-A3B-Instruct`, etc. | | ✅︎ |
 | `VoxtralForConditionalGeneration` | Voxtral (Mistral format) | `mistralai/Voxtral-Mini-3B-2507`, `mistralai/Voxtral-Small-24B-2507`, etc. | ✅︎ | ✅︎ |
@@ -914,6 +915,11 @@ Speech2Text models trained specifically for Automatic Speech Recognition.
     backend (FlashAttention on CUDA GPUs that support it; `--mm-encoder-attn-backend` selects another). In
     bfloat16, its output can depend on that backend and on the other clips in the batch: small rounding
     differences can flip the thresholded speaker features on some frames.
+
+!!! note
+    `NemotronASRForRNNT` converts NVIDIA's NeMo archive to a cached
+    safetensors layout on first use. Its RNN-T decoder is request-stateful, so
+    CUDA graph replay and speculative decoding are not supported.
 
 !!! note
     `VoxtralForConditionalGeneration` requires `mistral-common[audio]` to be installed.
