@@ -45,6 +45,7 @@ class ModelState(ABC):
         self.scheduler_config = vllm_config.scheduler_config
         self.model = model
         self.device = device
+        self.model_device = torch.device(vllm_config.device_config.device_type)
 
         self.max_num_reqs = self.scheduler_config.max_num_seqs
         self.max_num_tokens = self.scheduler_config.max_num_batched_tokens
@@ -61,7 +62,7 @@ class ModelState(ABC):
                 hidden_size=self.inputs_embeds_size,
                 encoder_cache=encoder_cache,
                 dtype=self.dtype,
-                device=self.device,
+                device=self.model_device,
                 enable_timing=bool(
                     observability_config
                     and observability_config.enable_mm_processor_stats

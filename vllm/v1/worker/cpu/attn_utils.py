@@ -266,8 +266,18 @@ def build_attn_metadata(
     fast_prefill: FastPrefillBatchMetadata | None = None,
     req_idx: np.ndarray | None = None,
     mamba_prefill_checkpoints: Mapping[int, dict[int, tuple[int, int]]] | None = None,
+    device: torch.device | None = None,
 ) -> dict[str, Any]:
+    """`device` is where the model runs; it defaults to the batch tensors'."""
     seq_lens = seq_lens[:num_reqs]
+    query_start_loc_cpu = query_start_loc
+    if device is not None and device != query_start_loc.device:
+        query_start_loc = query_start_loc.to(device)
+        seq_lens = seq_lens.to(device)
+        if positions is not None:
+            positions = positions.to(device)
+        if rswa_prefix_lens is not None:
+            rswa_prefix_lens = rswa_prefix_lens.to(device)
     if seq_lens_cpu_upper_bound is not None:
         seq_lens_cpu_upper_bound = seq_lens_cpu_upper_bound[:num_reqs]
 
@@ -306,7 +316,7 @@ def build_attn_metadata(
         )
         common_attn_metadata = CommonAttentionMetadata(
             query_start_loc=query_start_loc,
-            query_start_loc_cpu=query_start_loc,
+            query_start_loc_cpu=query_start_loc_cpu,
             seq_lens=seq_lens,
             seq_lens_cpu_upper_bound=seq_lens_cpu_upper_bound,
             max_seq_len=max_seq_len,

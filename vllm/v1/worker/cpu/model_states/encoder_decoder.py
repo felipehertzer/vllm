@@ -138,6 +138,7 @@ class EncoderDecoderModelState(ModelState):
             seq_lens_cpu_upper_bound=seq_lens_cpu_upper_bound,
             model_specific_attn_metadata=enc_dec_attn_metadata,
             rswa_prefix_lens=input_batch.prompt_lens,
+            device=self.model_device,
         )
         return attn_metadata
 

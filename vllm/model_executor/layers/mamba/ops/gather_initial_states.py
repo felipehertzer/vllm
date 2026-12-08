@@ -68,7 +68,11 @@ def gather_initial_states(
     The rows are cast to `dtype` when given (default: the state dtype).
     """
     assert state.ndim >= 2
-    assert state.is_cuda or state.is_xpu
+    if not (state.is_cuda or state.is_xpu):
+        # No Triton (e.g. MPS).
+        rows = state[torch.where(has_initial_state, indices, 0).long()]
+        mask = has_initial_state.view(-1, *([1] * (state.ndim - 1)))
+        return rows.to(dtype or state.dtype).masked_fill_(~mask, 0)
     assert indices.ndim == 1 and has_initial_state.ndim == 1
     assert indices.shape == has_initial_state.shape
     assert indices.device == state.device

@@ -130,6 +130,9 @@ class StandaloneCPUModelRunner(LoRAModelRunnerMixin):
         self.jit_warmup_registry = JitWarmupRegistry(vllm_config)
 
         self.device = device
+        # Where the model, its KV cache and attention metadata live. Batch
+        # bookkeeping and sampling stay on `device`.
+        self.model_device = torch.device(vllm_config.device_config.device_type)
         self.model: torch.nn.Module
         self.dtype = self.model_config.dtype
         self.kv_cache_dtype = self.dtype
@@ -250,7 +253,7 @@ class StandaloneCPUModelRunner(LoRAModelRunnerMixin):
             log_layer_backends(self.model, self.vllm_config.model_config)
             if self.lora_config:
                 self.model = self.load_lora_model(
-                    self.model, self.vllm_config, self.device
+                    self.model, self.vllm_config, self.model_device
                 )
         time_after_load = time.perf_counter()
 
@@ -315,7 +318,7 @@ class StandaloneCPUModelRunner(LoRAModelRunnerMixin):
             self.intermediate_tensors = self.model.make_empty_intermediate_tensors(
                 batch_size=self.max_num_tokens,
                 dtype=self.model_config.dtype,
-                device=self.device,
+                device=self.model_device,
             )
 
         get_offloader().post_init()
@@ -397,7 +400,7 @@ class StandaloneCPUModelRunner(LoRAModelRunnerMixin):
             self.attn_groups, self.kernel_block_sizes = init_attn_backend(
                 self.kv_cache_config,
                 self.vllm_config,
-                self.device,
+                self.model_device,
             )
 
         self.block_tables = CPUBlockTables(
@@ -421,14 +424,16 @@ class StandaloneCPUModelRunner(LoRAModelRunnerMixin):
             kv_caches_dict = init_kv_cache(
                 self.compilation_config.static_forward_context,
                 self.kv_cache_config,
-                self.device,
+                self.model_device,
                 self.kernel_block_sizes,
                 self.vllm_config,
                 kv_cache_allocation_context=kv_cache_allocation_context,
                 attn_groups=(group for groups in self.attn_groups for group in groups),
             )
         self.kv_caches = [
-            cache for cache in kv_caches_dict.values() if cache.device == self.device
+            cache
+            for cache in kv_caches_dict.values()
+            if cache.device == self.model_device
         ]
         self.model_state.initialize_kv_cache(self.kv_cache_config, self.block_tables)
         if is_profiling:
@@ -438,7 +443,7 @@ class StandaloneCPUModelRunner(LoRAModelRunnerMixin):
 
     def _init_kv_zero_meta(self) -> None:
         self.kv_block_zeroer = CPUKVBlockZeroer(
-            self.device,
+            self.model_device,
             attn_groups_iter=(group for groups in self.attn_groups for group in groups),
             kernel_block_sizes=self.kernel_block_sizes,
             static_forward_context=self.compilation_config.static_forward_context,
@@ -534,7 +539,7 @@ class StandaloneCPUModelRunner(LoRAModelRunnerMixin):
     @torch.inference_mode()
     def _dummy_sampler_run(self, hidden_states: torch.Tensor) -> None:
         num_reqs = hidden_states.shape[0]
-        logits = self.model.compute_logits(hidden_states)
+        logits = self.compute_logits(hidden_states)
         input_batch = InputBatch.make_dummy(num_reqs, num_reqs, self.input_buffers)
         assert self.sampler is not None
         self.sampler(logits, input_batch)
@@ -915,7 +920,7 @@ class StandaloneCPUModelRunner(LoRAModelRunnerMixin):
             input_batch.positions,
             num_tokens_padded=input_batch.num_tokens_after_padding,
         )
-        return block_tables, slot_mappings
+        return self._attn_inputs_to_model_device(block_tables, slot_mappings)
 
     def prepare_dummy_attn(
         self, input_batch: InputBatch, valid_state_slots: bool = False
@@ -930,7 +935,20 @@ class StandaloneCPUModelRunner(LoRAModelRunnerMixin):
         slot_mappings = self.block_tables.get_dummy_slot_mappings(
             input_batch.num_tokens
         )
-        return block_tables, slot_mappings
+        return self._attn_inputs_to_model_device(block_tables, slot_mappings)
+
+    def _attn_inputs_to_model_device(
+        self, block_tables: tuple[torch.Tensor, ...], slot_mappings: torch.Tensor
+    ) -> tuple[tuple[torch.Tensor, ...], torch.Tensor]:
+        if self.model_device == self.device:
+            return block_tables, slot_mappings
+        return (
+            tuple(block_table.to(self.model_device) for block_table in block_tables),
+            slot_mappings.to(self.model_device),
+        )
+
+    def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        return self.model.compute_logits(hidden_states).to(self.device)
 
     def sample(
         self,
@@ -939,7 +957,7 @@ class StandaloneCPUModelRunner(LoRAModelRunnerMixin):
         grammar_output: GrammarOutput | None,
     ) -> tuple[SamplerOutput, torch.Tensor, torch.Tensor]:
         sample_hidden_states = hidden_states[input_batch.logits_indices]
-        logits = self.model.compute_logits(sample_hidden_states)
+        logits = self.compute_logits(sample_hidden_states)
 
         if self.masked_token_ids is not None:
             logits.index_fill_(-1, self.masked_token_ids, float("-inf"))
@@ -1119,6 +1137,11 @@ class StandaloneCPUModelRunner(LoRAModelRunnerMixin):
             "intermediate_tensors": None,
             **self.model_state.prepare_inputs(input_batch, self.req_states),
         }
+        if self.model_device != self.device:
+            model_inputs = {
+                k: v.to(self.model_device) if isinstance(v, torch.Tensor) else v
+                for k, v in model_inputs.items()
+            }
         if not self.is_first_pp_rank:
             if not requires_raw_input_tokens(self.model):
                 model_inputs["input_ids"] = None
@@ -1151,7 +1174,7 @@ class StandaloneCPUModelRunner(LoRAModelRunnerMixin):
             batch_descriptor=batch_descriptor,
             slot_mapping=slot_mappings_by_layer,
             skip_compiled=skip_compiled,
-            is_padding=input_batch.is_padding,
+            is_padding=input_batch.is_padding.to(self.model_device),
         ):
             self.kv_connector.pre_forward(scheduler_output, input_batch)
             model_output = self.model(**model_inputs)
@@ -1212,7 +1235,7 @@ class StandaloneCPUModelRunner(LoRAModelRunnerMixin):
 
         assert self.prompt_logprobs_worker is not None
         prompt_logprobs_dict = self.prompt_logprobs_worker.compute_prompt_logprobs(
-            self.model.compute_logits,
+            self.compute_logits,
             hidden_states,
             input_batch,
             self.req_states.all_token_ids,
@@ -1221,7 +1244,7 @@ class StandaloneCPUModelRunner(LoRAModelRunnerMixin):
         )
         prompt_token_id_logprobs_dict = (
             self.prompt_logprobs_worker.compute_prompt_token_id_logprobs(
-                self.model.compute_logits,
+                self.compute_logits,
                 hidden_states,
                 input_batch,
                 self.req_states.prompt_len_np,

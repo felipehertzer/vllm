@@ -249,8 +249,11 @@ class EncoderRunner:
         mm_embeds: list[torch.Tensor],
         is_mm_embed: torch.Tensor,
     ) -> torch.Tensor:
+        # The batch is built on the CPU; the model may run elsewhere (MPS).
         x = self.model.embed_input_ids(
-            input_ids, multimodal_embeddings=mm_embeds, is_multimodal=is_mm_embed
+            input_ids.to(self.device),
+            multimodal_embeddings=mm_embeds,
+            is_multimodal=is_mm_embed.to(self.device),
         )
         self.inputs_embeds[: x.shape[0]] = x
         return self.inputs_embeds

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-import ctypes
-
 import torch
 import torch.nn as nn
 
@@ -19,6 +17,19 @@ from vllm.v1.worker.mamba_utils import (
     get_mamba_groups,
     validate_mamba_state_copy_funcs,
 )
+
+
+def _move_state_elements(
+    state: torch.Tensor, dst_addr: int, src_addr: int, num_elements: int
+) -> None:
+    """Copy like memmove within `state`'s storage, on any device."""
+    flat = state.new_empty(0).set_(state.untyped_storage())
+    src = (src_addr - flat.data_ptr()) // state.element_size()
+    dst = (dst_addr - flat.data_ptr()) // state.element_size()
+    src_elements = flat[src : src + num_elements]
+    if abs(dst - src) < num_elements:
+        src_elements = src_elements.clone()
+    flat[dst : dst + num_elements].copy_(src_elements)
 
 
 def _get_mamba_spec(kv_cache_group: KVCacheGroup, layer_name: str) -> MambaSpec:
@@ -118,8 +129,9 @@ class MambaHybridModelState(DefaultModelState):
                         # This runner rejects speculative decoding, so the
                         # accepted-token offset is always zero (1 - 1).
                         copy_spec = copy_func(state, block_ids, src_col, 1)
-                        ctypes.memmove(
+                        _move_state_elements(
+                            state,
                             state[dst_block_id].data_ptr(),
                             copy_spec.start_addr,
-                            copy_spec.num_elements * state.element_size(),
+                            copy_spec.num_elements,
                         )

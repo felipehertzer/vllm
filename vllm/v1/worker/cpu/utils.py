@@ -75,12 +75,16 @@ class CPUKVBlockZeroer(KVBlockZeroer):
         if not block_ids or not self._cache_views:
             return
 
-        logical_block_ids = torch.tensor(block_ids, dtype=torch.int64)
+        logical_block_ids = torch.tensor(
+            block_ids, dtype=torch.int64, device=self.device
+        )
         indices_by_ratio = {1: logical_block_ids}
         for kv_cache, blocks_per_logical_block in self._cache_views:
             kernel_block_ids = indices_by_ratio.get(blocks_per_logical_block)
             if kernel_block_ids is None:
-                offsets = torch.arange(blocks_per_logical_block, dtype=torch.int64)
+                offsets = torch.arange(
+                    blocks_per_logical_block, dtype=torch.int64, device=self.device
+                )
                 kernel_block_ids = (
                     logical_block_ids[:, None] * blocks_per_logical_block + offsets
                 ).flatten()

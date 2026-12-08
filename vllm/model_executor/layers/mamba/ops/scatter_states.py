@@ -121,3 +121,11 @@ def scatter_states(
         launch_pdl=current_platform.is_arch_support_pdl(),
         NULL_BLOCK_ID=NULL_BLOCK_ID,
     )
+
+
+def scatter_states_torch(
+    state: torch.Tensor, src: torch.Tensor, indices: torch.Tensor
+) -> None:
+    """`scatter_states` without Triton (e.g. MPS)."""
+    valid = indices != NULL_BLOCK_ID
+    state[indices[valid].long()] = src[valid].to(state.dtype)

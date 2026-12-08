@@ -2663,7 +2663,9 @@ def cleanup_dist_env_and_memory(shutdown_ray: bool = False):
 
             reset_buffer_cache()
         torch.accelerator.empty_cache()
-        torch.accelerator.empty_host_cache()
+        # It segfaults on MPS (torch 2.14).
+        if not current_platform.is_mps():
+            torch.accelerator.empty_host_cache()
 
     logger.debug_once("[shutdown] Distributed: cleanup complete")
 

@@ -8,6 +8,7 @@
 # Copyright (c) 2023-2025, Songlin Yang, Yu Zhang
 
 import torch
+import torch.nn.functional as F
 
 from vllm.triton_utils import tl, triton
 
@@ -206,6 +207,12 @@ def fused_sigmoid_gating_delta_rule_update(
     This function uses a single fused kernel that combines both sigmoid gating
     computation and the recurrent delta rule update for better performance.
     """
+    if q.device.type not in ("cuda", "xpu"):
+        return _fused_sigmoid_gating_delta_rule_update_torch(
+            A_log, a, b, dt_bias, q, k, v, beta, threshold, scale, initial_state,
+            inplace_final_state, cu_seqlens, ssm_state_indices, num_accepted_tokens,
+            use_qk_l2norm_in_kernel, is_kda, beta_scale,
+        )  # fmt: skip
     B, T, H, K, V = *k.shape, v.shape[-1]
     HV = v.shape[2]
     N = B if cu_seqlens is None else len(cu_seqlens) - 1
@@ -282,3 +289,88 @@ def fused_sigmoid_gating_delta_rule_update(
     )
     o = o.squeeze(0)
     return o, final_state
+
+
+def _fused_sigmoid_gating_delta_rule_update_torch(
+    A_log: torch.Tensor,
+    a: torch.Tensor,
+    b: torch.Tensor,
+    dt_bias: torch.Tensor,
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    beta: float,
+    threshold: float,
+    scale: float | None,
+    initial_state: torch.Tensor | None,
+    inplace_final_state: bool,
+    cu_seqlens: torch.Tensor | None,
+    ssm_state_indices: torch.Tensor | None,
+    num_accepted_tokens: torch.Tensor | None,
+    use_qk_l2norm_in_kernel: bool,
+    is_kda: bool,
+    beta_scale: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """The kernel above, token by token, for devices without Triton (MPS)."""
+    B, T, H, K = k.shape
+    HV, V = v.shape[2], v.shape[3]
+    out_shape = v.shape
+    if scale is None:
+        scale = K**-0.5
+    if cu_seqlens is None:
+        bounds = [(n * T, n * T + T) for n in range(B)]
+    else:
+        starts = cu_seqlens.tolist()
+        bounds = list(zip(starts[:-1], starts[1:]))
+    # State rows are addressed as the kernel does: seq * stride + token.
+    indices, seq_stride = None, 0
+    if ssm_state_indices is not None:
+        assert ssm_state_indices.is_contiguous()
+        indices = ssm_state_indices.flatten().tolist()
+        seq_stride = 1 if ssm_state_indices.ndim == 1 else ssm_state_indices.shape[1]
+    accepted = None if num_accepted_tokens is None else num_accepted_tokens.tolist()
+
+    # Flatten the batch: rows are tokens, as with `cu_seqlens`.
+    q = q.reshape(-1, H, K).float().repeat_interleave(HV // H, dim=1)
+    k = k.reshape(-1, H, K).float().repeat_interleave(HV // H, dim=1)
+    v = v.reshape(-1, HV, V).float()
+    if use_qk_l2norm_in_kernel:
+        q = q * torch.rsqrt((q * q).sum(-1, keepdim=True) + 1e-6)
+        k = k * torch.rsqrt((k * k).sum(-1, keepdim=True) + 1e-6)
+    q = q * scale
+    gate_shape = (-1, HV, K) if is_kda else (-1, HV)
+    x = a.reshape(gate_shape).float() + dt_bias.reshape(gate_shape[1:]).float()
+    a_log = torch.exp(A_log.float()).reshape(1, HV, *((1,) if is_kda else ()))
+    decay = torch.exp(-a_log * F.softplus(x, beta=beta, threshold=threshold))
+    decay = decay[:, :, None, :] if is_kda else decay[:, :, None, None]
+    beta_t = torch.sigmoid(b.reshape(-1, HV).float()) * beta_scale
+
+    o = q.new_empty(v.shape, dtype=v.dtype)
+    final_state = (
+        initial_state
+        if inplace_final_state
+        else q.new_empty(T, HV, V, K, dtype=initial_state.dtype)
+    )
+    for n, (bos, eos) in enumerate(bounds):
+        h = q.new_zeros(HV, V, K)
+        if initial_state is not None:
+            if indices is not None:
+                i_t = accepted[n] - 1 if accepted is not None else 0
+                row = indices[n * seq_stride + i_t]
+                if row <= 0:
+                    continue
+                h = initial_state[row].float()
+            else:
+                h = initial_state[bos].float()
+        for i_t, t in enumerate(range(bos, eos)):
+            h = h * decay[t]
+            delta = (v[t] - (h * k[t][:, None, :]).sum(-1)) * beta_t[t][:, None]
+            h = h + delta[:, :, None] * k[t][:, None, :]
+            o[t] = (h * q[t][:, None, :]).sum(-1).to(o.dtype)
+            if inplace_final_state:
+                row = indices[n * seq_stride + i_t]
+                if row > 0:
+                    final_state[row] = h.to(final_state.dtype)
+            else:
+                final_state[t] = h.to(final_state.dtype)
+    return o.reshape(out_shape), final_state

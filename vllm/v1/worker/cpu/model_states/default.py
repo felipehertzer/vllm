@@ -162,5 +162,6 @@ class DefaultModelState(ModelState):
             fast_prefill=input_batch.fast_prefill,
             model_specific_attn_metadata=model_specific_attn_metadata,
             mamba_prefill_checkpoints=input_batch.mamba_prefill_checkpoints,
+            device=self.model_device,
         )
         return attn_metadata

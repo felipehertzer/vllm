@@ -9,7 +9,7 @@ from pydantic import ConfigDict, SkipValidation
 
 from vllm.config.utils import CompileFactors, config
 
-Device = Literal["auto", "cuda", "cpu", "tpu", "xpu"]
+Device = Literal["auto", "cuda", "cpu", "tpu", "xpu", "mps"]
 
 
 @config(config=ConfigDict(arbitrary_types_allowed=True))
